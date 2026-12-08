@@ -867,9 +867,13 @@ function openWalkinSaleModal(){
     '<div id="walkin-rows">'+walkinRowHtml()+'</div>'+
     '<button type="button" class="btn btn-ghost btn-sm" id="wr-add">+ Add another item</button>'+
     '<label style="margin-top:14px">Note (optional)<input id="wk-note" placeholder="e.g. customer name"></label>'+
-    '<label class="wide" style="margin-top:10px;flex-direction:row;align-items:center;gap:8px">'+
-      '<input type="checkbox" id="wk-paid" checked style="width:auto;min-height:auto"> <span>Payment received</span>'+
+    '<label style="margin-top:10px">Payment'+
+      '<select id="wk-paytype"><option value="full">Paid in full</option><option value="partial">Partial payment</option><option value="none">Not paid yet</option></select>'+
     '</label>'+
+    '<div id="wk-partial" hidden>'+
+      '<label style="margin-top:10px">Amount received (₱)<input id="wk-amount" type="number" min="0" step="0.01" placeholder="e.g. 200"></label>'+
+    '</div>'+
+    '<p class="helper" id="wk-total" style="margin:8px 0 0"></p>'+
     '<p class="msg" id="wk-msg"></p>'+
     '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px">'+
       '<button type="button" class="btn btn-ghost" id="wk-cancel">Cancel</button>'+
@@ -885,6 +889,35 @@ function openWalkinSaleModal(){
   bindWalkinRowInput();
   $('wk-cancel').addEventListener('click', closeModal);
   $('wk-submit').addEventListener('click', submitWalkinSale);
+  $('wk-paytype').addEventListener('change', updateWalkinTotal);
+  $('wk-amount').addEventListener('input', updateWalkinTotal);
+  $('walkin-rows').addEventListener('input', updateWalkinTotal);
+  $('walkin-rows').addEventListener('click', function(){ setTimeout(updateWalkinTotal,0); });
+  $('wr-add').addEventListener('click', updateWalkinTotal);
+  updateWalkinTotal();
+}
+function walkinTotal(){
+  var t = 0;
+  document.querySelectorAll('.walkin-row').forEach(function(row){
+    var pid = row.querySelector('.wr-product').getAttribute('data-pid');
+    var qty = parseInt(row.querySelector('.wr-qty').value,10);
+    var p = products.filter(function(x){return x.id===pid})[0];
+    if(p && qty>0) t += Number(p.price)*qty;
+  });
+  return t;
+}
+function updateWalkinTotal(){
+  var total = walkinTotal(), type = $('wk-paytype').value;
+  $('wk-partial').hidden = type!=='partial';
+  var el = $('wk-total');
+  if(type==='partial'){
+    var a = parseFloat($('wk-amount').value)||0;
+    el.innerHTML = 'Total <strong>'+peso.format(total)+'</strong> &middot; received <strong>'+peso.format(a)+'</strong> &middot; balance <strong>'+peso.format(Math.max(0,total-a))+'</strong>';
+  } else if(type==='none'){
+    el.innerHTML = 'Total <strong>'+peso.format(total)+'</strong> &middot; nothing received yet (you can record payments later from the order)';
+  } else {
+    el.innerHTML = 'Total <strong>'+peso.format(total)+'</strong> &middot; paid in full';
+  }
 }
 function bindWalkinRowRemove(){
   document.querySelectorAll('.wr-remove').forEach(function(btn){
@@ -940,10 +973,17 @@ function submitWalkinSale(){
   if(bad==='qty'){ msg.textContent='Quantities must be at least 1.'; msg.className='msg err'; return; }
   if(!items.length){ msg.textContent='Type a product name and pick a match.'; msg.className='msg err'; return; }
   var note = $('wk-note').value.trim() || null;
-  var paid = $('wk-paid').checked;
+  var type = $('wk-paytype').value, total = walkinTotal(), amountPaid;
+  if(type==='full') amountPaid = total;
+  else if(type==='none') amountPaid = 0;
+  else {
+    amountPaid = parseFloat($('wk-amount').value);
+    if(!(amountPaid>0)){ msg.textContent='Enter the amount received.'; msg.className='msg err'; return; }
+    if(amountPaid > total + 0.001){ msg.textContent='That is more than the total of '+peso.format(total)+'.'; msg.className='msg err'; return; }
+  }
   var btn = $('wk-submit');
   btn.disabled = true;
-  sb.rpc('shop_record_walkin_sale', {p_items: items, p_notes: note, p_paid: paid}).then(function(r){
+  sb.rpc('shop_record_walkin_sale', {p_items: items, p_notes: note, p_paid: amountPaid>=total, p_amount_paid: amountPaid}).then(function(r){
     btn.disabled = false;
     if(r.error){ msg.textContent = r.error.message; msg.className='msg err'; return; }
     toast('Walk-in sale recorded');

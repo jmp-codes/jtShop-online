@@ -163,6 +163,10 @@ function renderDashboard(body){
   var cashOnHand = collected - withdrawn;
   var COMMISSION_RATE = 0.2; // ₱200 commission for every ₱1,000 sold
   var commission = revenue * COMMISSION_RATE;
+  var netRevenue = revenue - commission; // revenue after the commission is set aside
+  function wdSum(src){ return withdrawals.filter(function(w){return (w.source||'revenue')===src}).reduce(function(a,w){return a+Number(w.amount)},0); }
+  var wdRev = wdSum('revenue'), wdCom = wdSum('commission');
+  var netLeft = netRevenue - wdRev, comLeft = commission - wdCom;
   var sold = {}; // name -> units
   live.forEach(function(o){
     (o.shop_order_items||[]).forEach(function(i){
@@ -179,8 +183,9 @@ function renderDashboard(body){
 
   body.innerHTML =
     '<div class="stat-grid">'+
-      '<div class="stat-tile accent"><span class="l">Total revenue</span><span class="v">'+peso0.format(revenue)+'</span><span class="s">'+live.length+' orders, excludes cancelled</span></div>'+
-      '<div class="stat-tile"><span class="l">Your commission</span><span class="v">'+peso0.format(commission)+'</span><span class="s">₱200 per ₱1,000 sold (20%)</span></div>'+
+      '<div class="stat-tile accent"><span class="l">Total revenue</span><span class="v">'+peso0.format(revenue)+'</span><span class="s">'+live.length+' orders, before commission</span></div>'+
+      '<div class="stat-tile"><span class="l">Net revenue</span><span class="v">'+peso0.format(netLeft)+'</span><span class="s">revenue &minus; commission'+(wdRev>0?' &minus; '+peso0.format(wdRev)+' withdrawn':'')+'</span></div>'+
+      '<div class="stat-tile"><span class="l">Your commission</span><span class="v">'+peso0.format(comLeft)+'</span><span class="s">₱200 per ₱1,000 sold (20%)'+(wdCom>0?' &middot; '+peso0.format(commission)+' &minus; '+peso0.format(wdCom)+' withdrawn':'')+'</span></div>'+
       '<div class="stat-tile"><span class="l">Collected</span><span class="v">'+peso0.format(cashOnHand)+'</span><span class="s">'+(withdrawn>0 ? peso0.format(collected)+' received &minus; '+peso0.format(withdrawn)+' withdrawn &middot; ' : '')+peso0.format(revenue-collected)+' still unpaid</span></div>'+
       '<div class="stat-tile"><span class="l">Today</span><span class="v">'+peso0.format(todayRevenue)+'</span><span class="s">'+todayOrders.length+' order'+(todayOrders.length===1?'':'s')+' today</span></div>'+
     '</div>'+
@@ -220,17 +225,18 @@ function renderDashboard(body){
       '</div>'+
       (withdrawals.length
         ? '<ul class="rank-list">'+withdrawals.slice(0,10).map(function(w){
-            return '<li><span><strong>'+esc(w.taken_by)+'</strong> &middot; '+esc(w.description)+'<br><span class="helper">'+new Date(w.created_at).toLocaleString('en-PH',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})+'</span></span>'+
+            return '<li><span><strong>'+esc(w.taken_by)+'</strong> &middot; '+esc(w.description)+' <span class="pill '+((w.source||'revenue')==='commission'?'partial':'paid')+'">from '+((w.source||'revenue')==='commission'?'commission':'net revenue')+'</span><br><span class="helper">'+new Date(w.created_at).toLocaleString('en-PH',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})+'</span></span>'+
               '<span style="color:var(--bad);font-weight:700;white-space:nowrap">&minus;'+peso.format(w.amount)+'</span></li>';
           }).join('')+'</ul>'+(withdrawals.length>10?'<p class="helper" style="margin:10px 0 0">Showing the latest 10 of '+withdrawals.length+'. All are in the Activity Log.</p>':'')
         : '<p class="helper">No withdrawals yet. Use "Withdraw cash" whenever someone takes money, so the Collected total stays accurate.</p>')+
     '</div>';
-  $('open-withdraw').addEventListener('click', function(){ openWithdrawModal(collected - withdrawn); });
+  $('open-withdraw').addEventListener('click', function(){ openWithdrawModal(collected - withdrawn, netLeft, comLeft); });
 }
-function openWithdrawModal(available){
+function openWithdrawModal(available, netLeft, comLeft){
   openModal('Withdraw cash',
     '<form id="withdraw-form" class="form-grid">'+
       '<p class="helper wide" style="margin:0">Available to withdraw: <strong>'+peso.format(available)+'</strong></p>'+
+      '<label class="wide">Deduct from<select id="wd-source"><option value="revenue">Net revenue (available '+peso.format(Math.max(0,netLeft))+')</option><option value="commission">My commission (available '+peso.format(Math.max(0,comLeft))+')</option></select></label>'+
       '<label class="wide">Amount (₱)<input id="wd-amount" type="number" min="1" step="0.01" required></label>'+
       '<label class="wide">Taken by (who)<input id="wd-who" required placeholder="e.g. JM, Mama"></label>'+
       '<label class="wide">Description (what it is for)<textarea id="wd-desc" required placeholder="e.g. Restocking, paid supplier, personal"></textarea></label>'+
@@ -249,8 +255,12 @@ function openWithdrawModal(available){
     if(amount > available + 0.001){
       msg.textContent='That is more than the '+peso.format(available)+' collected so far.'; msg.className='msg err'; return;
     }
+    var src = $('wd-source').value, pool = src==='commission' ? comLeft : netLeft;
+    if(amount > pool + 0.001){
+      msg.textContent='That is more than the '+peso.format(Math.max(0,pool))+' left in '+(src==='commission'?'your commission':'net revenue')+'.'; msg.className='msg err'; return;
+    }
     var btn = ev.target.querySelector('button[type=submit]'); btn.disabled = true;
-    sb.rpc('shop_record_withdrawal', {p_amount: amount, p_taken_by: $('wd-who').value.trim(), p_description: $('wd-desc').value.trim()}).then(function(r){
+    sb.rpc('shop_record_withdrawal', {p_amount: amount, p_taken_by: $('wd-who').value.trim(), p_description: $('wd-desc').value.trim(), p_source: src}).then(function(r){
       btn.disabled = false;
       if(r.error){ msg.textContent = r.error.message.replace(/^.*?:\s*/,''); msg.className='msg err'; return; }
       toast('Withdrawal recorded');
@@ -790,7 +800,7 @@ function activityDetails(a){
     case 'delivery_zone_removed':
       return esc(d.barangay||'');
     case 'cash_withdrawn':
-      return '&minus;'+peso.format(d.amount||0)+' &middot; '+esc(d.taken_by||'')+' &mdash; '+esc(d.description||'');
+      return '&minus;'+peso.format(d.amount||0)+' &middot; '+esc(d.taken_by||'')+' &mdash; '+esc(d.description||'')+' ('+(d.source==='commission'?'from commission':'from net revenue')+')';
     default:
       return esc(JSON.stringify(d));
   }

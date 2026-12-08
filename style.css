@@ -103,6 +103,7 @@ td input,td select{min-height:36px;padding:6px 8px}
 .pill.cancelled{background:var(--bad-soft);color:var(--bad)}
 .pill.paid{background:var(--ok-soft);color:var(--ok)}
 .pill.unpaid{background:var(--warn-soft);color:var(--warn)}
+.pill.partial{background:var(--accent-soft);color:var(--accent)}
 .pill.preorder{background:var(--warn-soft);color:var(--warn)}
 .preorder-tag{font-size:11px;font-weight:700;color:var(--warn);background:var(--warn-soft);display:inline-block;padding:2px 8px;border-radius:99px;margin-top:3px}
 

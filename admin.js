@@ -158,7 +158,7 @@ function renderDashboard(body){
     (o.shop_order_items||[]).forEach(function(i){ if(i.preorder_qty>0) preorderItems.push(i); });
   });
   var revenue = live.reduce(function(a,o){return a+Number(o.total)},0);
-  var collected = live.filter(function(o){return o.payment_status==='paid'}).reduce(function(a,o){return a+Number(o.total)},0);
+  var collected = live.filter(function(o){return o.payment_status!=='refunded'}).reduce(function(a,o){return a+Number(o.amount_paid||0)},0);
   var withdrawn = withdrawals.reduce(function(a,w){return a+Number(w.amount)},0);
   var cashOnHand = collected - withdrawn;
   var COMMISSION_RATE = 0.2; // ₱200 commission for every ₱1,000 sold
@@ -181,7 +181,7 @@ function renderDashboard(body){
     '<div class="stat-grid">'+
       '<div class="stat-tile accent"><span class="l">Total revenue</span><span class="v">'+peso0.format(revenue)+'</span><span class="s">'+live.length+' orders, excludes cancelled</span></div>'+
       '<div class="stat-tile"><span class="l">Your commission</span><span class="v">'+peso0.format(commission)+'</span><span class="s">₱200 per ₱1,000 sold (20%)</span></div>'+
-      '<div class="stat-tile"><span class="l">Collected</span><span class="v">'+peso0.format(cashOnHand)+'</span><span class="s">'+(withdrawn>0 ? peso0.format(collected)+' paid &minus; '+peso0.format(withdrawn)+' withdrawn &middot; ' : '')+peso0.format(revenue-collected)+' still unpaid</span></div>'+
+      '<div class="stat-tile"><span class="l">Collected</span><span class="v">'+peso0.format(cashOnHand)+'</span><span class="s">'+(withdrawn>0 ? peso0.format(collected)+' received &minus; '+peso0.format(withdrawn)+' withdrawn &middot; ' : '')+peso0.format(revenue-collected)+' still unpaid</span></div>'+
       '<div class="stat-tile"><span class="l">Today</span><span class="v">'+peso0.format(todayRevenue)+'</span><span class="s">'+todayOrders.length+' order'+(todayOrders.length===1?'':'s')+' today</span></div>'+
     '</div>'+
     '<div class="stat-grid">'+
@@ -333,13 +333,14 @@ function renderOrders(body){
         (o.payment_method==='online' && o.payment_reference ? ' &middot; <strong>GCash ref: '+esc(o.payment_reference)+'</strong>' : '');
     return '<div class="order-card">'+
       '<div class="order-main">'+
-        '<div class="order-head"><div><strong>'+esc(buyer)+'</strong>'+(isWalkin?' <span class="pill" style="background:var(--accent-soft);color:var(--accent)">Walk-in</span>':'')+(o.has_preorder?' <span class="pill preorder">Pre-order</span>':'')+' · '+peso.format(o.total)+' · <span class="helper">'+new Date(o.created_at).toLocaleString('en-PH')+'</span></div></div>'+
+        '<div class="order-head"><div><strong>'+esc(buyer)+'</strong>'+(isWalkin?' <span class="pill" style="background:var(--accent-soft);color:var(--accent)">Walk-in</span>':'')+(o.has_preorder?' <span class="pill preorder">Pre-order</span>':'')+' · '+peso.format(o.total)+' · '+payBadge(o)+' · <span class="helper">'+new Date(o.created_at).toLocaleString('en-PH')+'</span></div></div>'+
         '<div class="order-items">'+items+'</div>'+
         '<div class="order-items">'+meta+'</div>'+
       '</div>'+
       '<div class="order-controls">'+
         '<label>Status<select data-status="'+o.id+'">'+statuses.map(function(s){return '<option value="'+s+'"'+(s===o.status?' selected':'')+'>'+s.replace(/_/g,' ')+'</option>'}).join('')+'</select></label>'+
-        '<label>Payment<select data-payment="'+o.id+'"><option value="unpaid"'+(o.payment_status==='unpaid'?' selected':'')+'>Unpaid</option><option value="paid"'+(o.payment_status==='paid'?' selected':'')+'>Paid</option><option value="refunded"'+(o.payment_status==='refunded'?' selected':'')+'>Refunded</option></select></label>'+
+        '<label>Payment<select data-payment="'+o.id+'"><option value="unpaid"'+(o.payment_status==='unpaid'?' selected':'')+'>Unpaid</option>'+(o.payment_status==='partial'?'<option value="partial" selected disabled>Partial</option>':'')+'<option value="paid"'+(o.payment_status==='paid'?' selected':'')+'>Paid</option><option value="refunded"'+(o.payment_status==='refunded'?' selected':'')+'>Refunded</option></select></label>'+
+        (canRecordPayment(o) ? '<button class="btn btn-outline btn-sm" data-recpay="'+o.id+'">Record payment</button>' : '')+
       '</div>'+
     '</div>';
   }).join('') + pagerHtml(pr.page, pr.totalPages, 'orders');
@@ -375,9 +376,61 @@ function renderOrders(body){
       var id = sel.getAttribute('data-payment'), val = sel.value;
       sb.from('shop_orders').update({payment_status:val}).eq('id',id).then(function(r){
         if(r.error){ toast(r.error.message); return; }
+        if(val==='unpaid') sb.from('shop_order_payments').delete().eq('order_id',id).then(function(){});
         toast('Payment status updated');
         logActivity('order_payment_changed', {order_id:id, payment_status:val});
+        showTab('orders');
       });
+    });
+  });
+  list.querySelectorAll('[data-recpay]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var o = orders.filter(function(x){return x.id===btn.getAttribute('data-recpay')})[0];
+      if(o) openPaymentModal(o);
+    });
+  });
+}
+function canRecordPayment(o){
+  return o.status!=='cancelled' && o.payment_status!=='refunded' && o.payment_status!=='paid';
+}
+function balanceOf(o){ return Math.max(0, Number(o.total) - Number(o.amount_paid||0)); }
+function payBadge(o){
+  if(o.payment_status==='partial') return '<span class="pill partial">Partial: '+peso.format(o.amount_paid)+' paid &middot; '+peso.format(balanceOf(o))+' left</span>';
+  return '<span class="pill '+o.payment_status+'">'+o.payment_status+'</span>';
+}
+function openPaymentModal(o){
+  var bal = balanceOf(o);
+  openModal('Record payment',
+    '<form id="pay-form" class="form-grid">'+
+      '<p class="helper wide" style="margin:0">Order total <strong>'+peso.format(o.total)+'</strong> &middot; paid so far <strong>'+peso.format(o.amount_paid||0)+'</strong> &middot; balance <strong>'+peso.format(bal)+'</strong></p>'+
+      '<label class="wide">Amount received (₱)<input id="pay-amount" type="number" min="0.01" step="0.01" max="'+bal+'" value="'+bal+'" required></label>'+
+      '<label class="wide">Note (optional)<input id="pay-note" placeholder="e.g. GCash ref, cash, 2nd installment"></label>'+
+      '<div class="wide helper" id="pay-history"></div>'+
+      '<div class="wide" style="display:flex;gap:10px;justify-content:flex-end">'+
+        '<button type="button" class="btn btn-ghost" id="pay-cancel">Cancel</button>'+
+        '<button class="btn btn-primary" type="submit">Save payment</button>'+
+      '</div>'+
+    '</form><p class="msg" id="pay-msg"></p>');
+  $('pay-cancel').addEventListener('click', closeModal);
+  $('pay-amount').focus();
+  sb.from('shop_order_payments').select('*').eq('order_id',o.id).order('created_at',{ascending:true}).then(function(r){
+    var h = $('pay-history'); if(!h || r.error || !r.data || !r.data.length) return;
+    h.innerHTML = '<strong>Payments so far</strong>'+r.data.map(function(p){
+      return '<div class="helper">'+new Date(p.created_at).toLocaleString('en-PH')+' &middot; '+peso.format(p.amount)+(p.note?' &mdash; '+esc(p.note):'')+'</div>';
+    }).join('');
+  });
+  $('pay-form').addEventListener('submit', function(ev){
+    ev.preventDefault();
+    var msg = $('pay-msg'), amount = parseFloat($('pay-amount').value);
+    if(!(amount>0)){ msg.textContent='Enter an amount greater than zero.'; msg.className='msg err'; return; }
+    if(amount > bal + 0.001){ msg.textContent='That is more than the remaining balance of '+peso.format(bal)+'.'; msg.className='msg err'; return; }
+    var btn = ev.target.querySelector('button[type=submit]'); btn.disabled = true;
+    sb.rpc('shop_record_payment', {p_order_id:o.id, p_amount:amount, p_note:$('pay-note').value.trim()}).then(function(r){
+      btn.disabled = false;
+      if(r.error){ msg.textContent = r.error.message.replace(/^.*?:\s*/,''); msg.className='msg err'; return; }
+      toast('Payment recorded');
+      closeModal();
+      showTab('orders');
     });
   });
 }
@@ -697,6 +750,7 @@ var ACTIVITY_LABELS = {
   product_updated: 'Product updated',
   order_status_changed: 'Order status changed',
   order_payment_changed: 'Payment status changed',
+  payment_recorded: 'Payment recorded',
   preorder_fulfilled: 'Pre-order fulfilled',
   delivery_zone_added: 'Delivery zone added',
   delivery_zone_updated: 'Delivery zone updated',
@@ -725,6 +779,8 @@ function activityDetails(a){
       return 'Order #'+String(d.order_id||'').slice(0,8)+' &rarr; '+esc((d.status||'').replace(/_/g,' '));
     case 'order_payment_changed':
       return 'Order #'+String(d.order_id||'').slice(0,8)+' &rarr; '+esc(d.payment_status||'');
+    case 'payment_recorded':
+      return 'Order #'+String(d.order_id||'').slice(0,8)+' &middot; '+peso.format(d.amount||0)+' ('+peso.format(d.amount_paid||0)+' of '+peso.format(d.total||0)+')'+(d.note?' &mdash; '+esc(d.note):'');
     case 'preorder_fulfilled':
       return esc(d.product_name||'')+' &middot; '+d.qty_fulfilled+' fulfilled for order #'+String(d.order_id||'').slice(0,8)+(d.remaining_preorder?' &middot; '+d.remaining_preorder+' still pending':'');
     case 'delivery_zone_added':

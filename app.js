@@ -525,7 +525,7 @@ function orderCard(adminView, o){
   return '<div class="order-card">'+
     '<div class="order-head">'+
       '<div><strong>'+peso.format(o.total)+'</strong> · <span class="helper">'+when+'</span></div>'+
-      '<div><span class="pill '+o.status+'">'+o.status.replace(/_/g,' ')+'</span> <span class="pill '+o.payment_status+'">'+o.payment_status+'</span>'+(o.has_preorder?' <span class="pill preorder">Pre-order</span>':'')+'</div>'+
+      '<div><span class="pill '+o.status+'">'+o.status.replace(/_/g,' ')+'</span> <span class="pill '+o.payment_status+'">'+o.payment_status+'</span>'+(o.payment_status==='partial'?' <span class="helper">'+peso.format(o.amount_paid)+' paid &middot; '+peso.format(Number(o.total)-Number(o.amount_paid))+' balance</span>':'')+(o.has_preorder?' <span class="pill preorder">Pre-order</span>':'')+'</div>'+
     '</div>'+
     '<div class="order-items">'+items+'</div>'+
     '<div class="order-items">Deliver to: '+esc(o.deliver_to)+(o.barangay?' ('+esc(o.barangay)+')':'')+' &middot; '+esc(o.phone)+(o.notes?' &middot; '+esc(o.notes):'')+'</div>'+

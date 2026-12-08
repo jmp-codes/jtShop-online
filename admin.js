@@ -38,13 +38,15 @@ var products = [];
 var orders = [];
 var activity = [];
 var deliveryZones = [];
+var withdrawals = [];
 
 function loadAll(){
   return Promise.all([
     sb.from('shop_products').select('*').order('name'),
     sb.from('shop_orders').select('*, shop_order_items(*), shop_profiles(full_name)').order('created_at',{ascending:false}),
     sb.from('shop_activity_log').select('*, shop_profiles!shop_activity_log_actor_profile_fkey(full_name)').order('created_at',{ascending:false}).limit(300),
-    sb.from('shop_delivery_zones').select('*').order('sort_order')
+    sb.from('shop_delivery_zones').select('*').order('sort_order'),
+    sb.from('shop_withdrawals').select('*').order('created_at',{ascending:false})
   ]).then(function(r){
     if(r[0].error) throw r[0].error;
     if(r[1].error) throw r[1].error;
@@ -52,6 +54,7 @@ function loadAll(){
     orders = r[1].data||[];
     activity = (r[2] && !r[2].error) ? (r[2].data||[]) : [];
     deliveryZones = (r[3] && !r[3].error) ? (r[3].data||[]) : [];
+    withdrawals = (r[4] && !r[4].error) ? (r[4].data||[]) : [];
   });
 }
 function logActivity(action, details){
@@ -156,6 +159,8 @@ function renderDashboard(body){
   });
   var revenue = live.reduce(function(a,o){return a+Number(o.total)},0);
   var collected = live.filter(function(o){return o.payment_status==='paid'}).reduce(function(a,o){return a+Number(o.total)},0);
+  var withdrawn = withdrawals.reduce(function(a,w){return a+Number(w.amount)},0);
+  var cashOnHand = collected - withdrawn;
   var COMMISSION_RATE = 0.2; // ₱200 commission for every ₱1,000 sold
   var commission = revenue * COMMISSION_RATE;
   var sold = {}; // name -> units
@@ -176,7 +181,7 @@ function renderDashboard(body){
     '<div class="stat-grid">'+
       '<div class="stat-tile accent"><span class="l">Total revenue</span><span class="v">'+peso0.format(revenue)+'</span><span class="s">'+live.length+' orders, excludes cancelled</span></div>'+
       '<div class="stat-tile"><span class="l">Your commission</span><span class="v">'+peso0.format(commission)+'</span><span class="s">₱200 per ₱1,000 sold (20%)</span></div>'+
-      '<div class="stat-tile"><span class="l">Collected</span><span class="v">'+peso0.format(collected)+'</span><span class="s">'+peso0.format(revenue-collected)+' still unpaid</span></div>'+
+      '<div class="stat-tile"><span class="l">Collected</span><span class="v">'+peso0.format(cashOnHand)+'</span><span class="s">'+(withdrawn>0 ? peso0.format(collected)+' paid &minus; '+peso0.format(withdrawn)+' withdrawn &middot; ' : '')+peso0.format(revenue-collected)+' still unpaid</span></div>'+
       '<div class="stat-tile"><span class="l">Today</span><span class="v">'+peso0.format(todayRevenue)+'</span><span class="s">'+todayOrders.length+' order'+(todayOrders.length===1?'':'s')+' today</span></div>'+
     '</div>'+
     '<div class="stat-grid">'+
@@ -207,7 +212,52 @@ function renderDashboard(body){
           preorderItems.map(function(i){return '<li><span>'+esc(i.name_snapshot)+'</span><span class="pill preorder">Pre-order &times;'+i.preorder_qty+'</span></li>'}).join('')+
         '</ul>'+
         (preorderItems.length ? '<p class="helper" style="margin:10px 0 0">Restock, then fulfill pending pre-orders from the Orders tab.</p>' : '')+
-      '</div>' : '');
+      '</div>' : '')+
+    '<div class="card-section">'+
+      '<div class="admin-topbar" style="margin-bottom:10px">'+
+        '<h2 style="margin:0">Cash withdrawals</h2>'+
+        '<button class="btn btn-primary" id="open-withdraw">&minus; Withdraw cash</button>'+
+      '</div>'+
+      (withdrawals.length
+        ? '<ul class="rank-list">'+withdrawals.slice(0,10).map(function(w){
+            return '<li><span><strong>'+esc(w.taken_by)+'</strong> &middot; '+esc(w.description)+'<br><span class="helper">'+new Date(w.created_at).toLocaleString('en-PH',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})+'</span></span>'+
+              '<span style="color:var(--bad);font-weight:700;white-space:nowrap">&minus;'+peso.format(w.amount)+'</span></li>';
+          }).join('')+'</ul>'+(withdrawals.length>10?'<p class="helper" style="margin:10px 0 0">Showing the latest 10 of '+withdrawals.length+'. All are in the Activity Log.</p>':'')
+        : '<p class="helper">No withdrawals yet. Use "Withdraw cash" whenever someone takes money, so the Collected total stays accurate.</p>')+
+    '</div>';
+  $('open-withdraw').addEventListener('click', function(){ openWithdrawModal(collected - withdrawn); });
+}
+function openWithdrawModal(available){
+  openModal('Withdraw cash',
+    '<form id="withdraw-form" class="form-grid">'+
+      '<p class="helper wide" style="margin:0">Available to withdraw: <strong>'+peso.format(available)+'</strong></p>'+
+      '<label class="wide">Amount (₱)<input id="wd-amount" type="number" min="1" step="0.01" required></label>'+
+      '<label class="wide">Taken by (who)<input id="wd-who" required placeholder="e.g. JM, Mama"></label>'+
+      '<label class="wide">Description (what it is for)<textarea id="wd-desc" required placeholder="e.g. Restocking, paid supplier, personal"></textarea></label>'+
+      '<div class="wide" style="display:flex;gap:10px;justify-content:flex-end">'+
+        '<button type="button" class="btn btn-ghost" id="wd-cancel">Cancel</button>'+
+        '<button class="btn btn-primary" type="submit">Record withdrawal</button>'+
+      '</div>'+
+    '</form><p class="msg" id="wd-msg"></p>');
+  $('wd-cancel').addEventListener('click', closeModal);
+  $('wd-amount').focus();
+  $('withdraw-form').addEventListener('submit', function(ev){
+    ev.preventDefault();
+    var msg = $('wd-msg');
+    var amount = parseFloat($('wd-amount').value);
+    if(!(amount>0)){ msg.textContent='Enter an amount greater than zero.'; msg.className='msg err'; return; }
+    if(amount > available + 0.001){
+      msg.textContent='That is more than the '+peso.format(available)+' collected so far.'; msg.className='msg err'; return;
+    }
+    var btn = ev.target.querySelector('button[type=submit]'); btn.disabled = true;
+    sb.rpc('shop_record_withdrawal', {p_amount: amount, p_taken_by: $('wd-who').value.trim(), p_description: $('wd-desc').value.trim()}).then(function(r){
+      btn.disabled = false;
+      if(r.error){ msg.textContent = r.error.message.replace(/^.*?:\s*/,''); msg.className='msg err'; return; }
+      toast('Withdrawal recorded');
+      closeModal();
+      showTab('dashboard');
+    });
+  });
 }
 
 /* ---------------- orders ---------------- */
@@ -650,7 +700,8 @@ var ACTIVITY_LABELS = {
   preorder_fulfilled: 'Pre-order fulfilled',
   delivery_zone_added: 'Delivery zone added',
   delivery_zone_updated: 'Delivery zone updated',
-  delivery_zone_removed: 'Delivery zone removed'
+  delivery_zone_removed: 'Delivery zone removed',
+  cash_withdrawn: 'Cash withdrawn'
 };
 function activityLabel(a){ return ACTIVITY_LABELS[a.action] || a.action; }
 function activityDetails(a){
@@ -682,6 +733,8 @@ function activityDetails(a){
       return esc(d.barangay||'')+' &rarr; '+(d.serviceable?peso.format(d.fee||0):'unserviceable');
     case 'delivery_zone_removed':
       return esc(d.barangay||'');
+    case 'cash_withdrawn':
+      return '&minus;'+peso.format(d.amount||0)+' &middot; '+esc(d.taken_by||'')+' &mdash; '+esc(d.description||'');
     default:
       return esc(JSON.stringify(d));
   }
